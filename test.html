@@ -235,7 +235,106 @@ const snow = new THREE.Points(snowGeo, new THREE.PointsMaterial({
   depthWrite: false, blending: THREE.AdditiveBlending
 }));
 scene.add(snow);
+// ---------- 背景音乐 ----------
+const music = new Audio('https://cdn.pixabay.com/download/audio/2022/03/15/audio_2c1f2f6b7a.mp3?filename=christmas-lights-113271.mp3');
+music.loop = true;
+music.volume = 0.55;
 
+// 浏览器禁止自动播放，需用户首次交互后播放
+let musicStarted = false;
+function startMusic() {
+  if (musicStarted) return;
+  musicStarted = true;
+  music.play().catch(() => {});
+}
+addEventListener('pointerdown', startMusic, { once: true });
+addEventListener('keydown', startMusic, { once: true });
+
+// 右下角音乐开关（可选）
+const musicBtn = document.createElement('button');
+musicBtn.textContent = '🔊 音乐';
+Object.assign(musicBtn.style, {
+  position: 'fixed', right: '16px', bottom: '16px', zIndex: 10,
+  padding: '8px 14px', borderRadius: '999px', border: 'none',
+  background: 'rgba(255,255,255,.12)', color: '#fff', cursor: 'pointer',
+  font: '13px system-ui, sans-serif', backdropFilter: 'blur(6px)'
+});
+musicBtn.onclick = e => {
+  e.stopPropagation();
+  if (music.paused) { music.play(); musicBtn.textContent = '🔊 音乐'; }
+  else { music.pause(); musicBtn.textContent = '🔇 静音'; }
+};
+document.body.appendChild(musicBtn);
+
+// ---------- 点击树身掉落礼物 ----------
+const giftColors = [0xff3b5c, 0xffc400, 0x2d7dff, 0x2eea8b, 0xb44bff, 0xff8a00];
+const gifts = []; // { mesh, vy, bounced, life }
+
+function makeGift() {
+  const g = new THREE.Group();
+  const color = giftColors[Math.floor(Math.random() * giftColors.length)];
+  const size = 0.32 + Math.random() * 0.16;
+
+  const box = new THREE.Mesh(
+    new THREE.BoxGeometry(size, size, size),
+    new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.5 })
+  );
+  g.add(box);
+
+  // 丝带
+  const ribbonMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff, roughness: 0.2, metalness: 0.8,
+    emissive: 0xffffff, emissiveIntensity: 0.15
+  });
+  const r1 = new THREE.Mesh(new THREE.BoxGeometry(size * 1.02, size * 1.02, size * 0.16), ribbonMat);
+  const r2 = new THREE.Mesh(new THREE.BoxGeometry(size * 0.16, size * 1.02, size * 1.02), ribbonMat);
+  g.add(r1, r2);
+
+  // 蝴蝶结
+  const bow = new THREE.Mesh(
+    new THREE.TorusGeometry(size * 0.22, size * 0.07, 8, 16),
+    ribbonMat
+  );
+  bow.rotation.x = Math.PI / 2;
+  bow.position.y = size * 0.55;
+  g.add(bow);
+
+  return g;
+}
+
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+
+renderer.domElement.addEventListener('click', e => {
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+
+  // 只对树冠圆锥做检测
+  const cones = tree.children.filter(o => o.geometry && o.geometry.type === 'ConeGeometry');
+  const hits = raycaster.intersectObjects(cones, false);
+  if (hits.length === 0) return;
+
+  const p = hits[0].point;
+  const gift = makeGift();
+  gift.position.copy(p);
+  gift.position.y -= 0.3;
+  gift.scale.setScalar(0.01);
+  gift.userData.vy = 0;
+  gift.userData.bounced = false;
+  gift.userData.life = 1;
+  gift.userData.spin = (Math.random() - 0.5) * 0.12;
+  scene.add(gift);
+  gifts.push(gift);
+
+  // 点击音效（轻）
+  if (musicStarted) {
+    const pop = new Audio('https://cdn.pixabay.com/download/audio/2022/03/15/audio_9f6c1c2c1e.mp3?filename=pop-94319.mp3');
+    pop.volume = 0.35;
+    pop.play().catch(() => {});
+  }
+});
 // ---------- 烟花 ----------
 const fireworks = [];
 function spawnFirework(pos) {
@@ -283,7 +382,42 @@ const clock = new THREE.Clock();
 function animate() {
   requestAnimationFrame(animate);
   const t = clock.getElapsedTime();
+// 礼物下落 + 弹跳 + 回收
+for (let i = gifts.length - 1; i >= 0; i--) {
+  const g = gifts[i];
+  g.userData.vy -= 0.012;              // 重力
+  g.position.y += g.userData.vy;
+  g.rotation.y += g.userData.spin;
 
+  // 落地
+  if (g.position.y <= 0.2) {
+    g.position.y = 0.2;
+    if (!g.userData.bounced) {
+      g.userData.vy = Math.abs(g.userData.vy) * 0.45; // 弹一下
+      g.userData.bounced = true;
+    } else {
+      g.userData.vy = 0;
+      g.userData.life -= 0.008;        // 慢慢消失
+    }
+  }
+
+  // 淡出
+  g.traverse(o => {
+    if (o.material) {
+      o.material.transparent = true;
+      o.material.opacity = Math.max(g.userData.life, 0);
+    }
+  });
+
+  if (g.userData.life <= 0) {
+    scene.remove(g);
+    g.traverse(o => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) o.material.dispose();
+    });
+    gifts.splice(i, 1);
+  }
+}
   controls.update();
   stars.rotation.y = t * 0.01;
 
